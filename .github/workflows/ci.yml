@@ -52,6 +52,12 @@ jobs:
       - name: Schema baseline is compatible
         run: raco rivet schema check rivet-schema.json --json
         shell: bash
+      - name: Install Glaze for replacement host
+        shell: bash
+        run: raco pkg install --auto --no-docs --skip-installed 'https://github.com/turlamai/glaze.git#680ba4dd8ebe453c6852c7138505b747659f0146'
+      - name: Compile replacement Glaze host
+        shell: bash
+        run: raco make host/main.rkt
       - name: Domain core tests
         run: raco test racket/
 
