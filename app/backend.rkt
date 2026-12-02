@@ -23,6 +23,7 @@
          "../racket/syncpilot/version.rkt")
 
 (provide start
+         domain:daemon-status-json
          current-domain-event-sink
          domain:initialize
          domain:get-handoff
@@ -148,6 +149,16 @@
   (if sink
       (sink 'daemon-changed st)
       (begin (state-set! status st) (daemon-changed st))))
+
+;; Host-visible projection deliberately excludes the daemon password.
+(define (domain:daemon-status-json)
+  (define s (manager-status (car (require-runtime 'daemon-status-json))))
+  (hasheq 'phase (symbol->string (daemon-status-phase s))
+          'pid (or (daemon-status-pid s) 'null)
+          'uptimeSecs (or (daemon-status-uptime-secs s) 'null)
+          'binary (or (daemon-status-binary s) 'null)
+          'error (or (daemon-status-error s) 'null)
+          'autostart (daemon-status-autostart s)))
 
 (define (status->record s)
   (define phase (daemon-status-phase s))
