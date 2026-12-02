@@ -14,6 +14,7 @@
          racket/path
          racket/string
          "../racket/syncpilot/action-api.rkt"
+         (prefix-in action: "../racket/syncpilot/action-api.rkt")
          "../racket/syncpilot/install.rkt"
          "../racket/syncpilot/manager.rkt"
          "../racket/syncpilot/proxy.rkt"
@@ -22,6 +23,23 @@
          "../racket/syncpilot/version.rkt")
 
 (provide start
+         current-domain-event-sink
+         domain:initialize
+         domain:get-handoff
+         domain:daemon-start
+         domain:daemon-stop
+         domain:daemon-restart
+         domain:daemon-autostop
+         domain:probe-port
+         domain:install-rslsync
+         domain:get-settings
+         domain:save-settings
+         domain:regenerate-password
+         domain:get-speeds
+         domain:open-trial
+         domain:check-updates
+         domain:start-download
+         domain:update-state
          ;; test seam: point the data dir at a temp directory before serving
          current-data-dir)
 
@@ -123,9 +141,13 @@
   (or (unbox runtime)
       (error who "backend is not initialized; call init first")))
 
+(define current-domain-event-sink (make-parameter #f))
+
 (define (publish-status! st)
-  (state-set! status st)
-  (daemon-changed st))
+  (define sink (current-domain-event-sink))
+  (if sink
+      (sink 'daemon-changed st)
+      (begin (state-set! status st) (daemon-changed st))))
 
 (define (status->record s)
   (define phase (daemon-status-phase s))
@@ -269,7 +291,7 @@
   (define mgr (car (require-runtime 'probe-port)))
   (define probe
     (with-handlers ([exn:fail? (lambda (_) 'unreachable)])
-      (probe-port (manager-client mgr))))
+      (action:probe-port (manager-client mgr))))
   (PortProbe probe))
 
 ;; First-run install of the official binary. Never raises: the host gets a
