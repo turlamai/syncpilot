@@ -14,6 +14,7 @@
          racket/path
          racket/string
          "../racket/syncpilot/action-api.rkt"
+         (prefix-in action: "../racket/syncpilot/action-api.rkt")
          "../racket/syncpilot/install.rkt"
          "../racket/syncpilot/manager.rkt"
          "../racket/syncpilot/proxy.rkt"
@@ -22,6 +23,24 @@
          "../racket/syncpilot/version.rkt")
 
 (provide start
+         domain:daemon-status-json
+         current-domain-event-sink
+         domain:initialize
+         domain:get-handoff
+         domain:daemon-start
+         domain:daemon-stop
+         domain:daemon-restart
+         domain:daemon-autostop
+         domain:probe-port
+         domain:install-rslsync
+         domain:get-settings
+         domain:save-settings
+         domain:regenerate-password
+         domain:get-speeds
+         domain:open-trial
+         domain:check-updates
+         domain:start-download
+         domain:update-state
          ;; test seam: point the data dir at a temp directory before serving
          current-data-dir)
 
@@ -123,9 +142,23 @@
   (or (unbox runtime)
       (error who "backend is not initialized; call init first")))
 
+(define current-domain-event-sink (make-parameter #f))
+
 (define (publish-status! st)
-  (state-set! status st)
-  (daemon-changed st))
+  (define sink (current-domain-event-sink))
+  (if sink
+      (sink 'daemon-changed st)
+      (begin (state-set! status st) (daemon-changed st))))
+
+;; Host-visible projection deliberately excludes the daemon password.
+(define (domain:daemon-status-json)
+  (define s (manager-status (car (require-runtime 'daemon-status-json))))
+  (hasheq 'phase (symbol->string (daemon-status-phase s))
+          'pid (or (daemon-status-pid s) 'null)
+          'uptimeSecs (or (daemon-status-uptime-secs s) 'null)
+          'binary (or (daemon-status-binary s) 'null)
+          'error (or (daemon-status-error s) 'null)
+          'autostart (daemon-status-autostart s)))
 
 (define (status->record s)
   (define phase (daemon-status-phase s))
@@ -177,6 +210,9 @@
       proxy))
 
 (define-rpc (initialize : Void)
+  (domain:initialize))
+
+(define (domain:initialize)
   (unless (unbox runtime)
     (define dir (or (current-data-dir) (default-data-dir)))
     (define settings (load-settings dir))
@@ -205,6 +241,9 @@
   (void))
 
 (define-rpc (get-handoff : Handoff)
+  (domain:get-handoff))
+
+(define (domain:get-handoff)
   (define rt (require-runtime 'get-handoff))
   (define mgr (car rt))
   (define proxy (cdr rt))
@@ -219,16 +258,25 @@
 ;; ----------------------------------------------------------------- daemon
 
 (define-rpc (daemon-start : DaemonStatus)
+  (domain:daemon-start))
+
+(define (domain:daemon-start)
   (define mgr (car (require-runtime 'daemon-start)))
   (ensure-running! mgr)
   (status->record (manager-status mgr)))
 
 (define-rpc (daemon-stop : DaemonStatus)
+  (domain:daemon-stop))
+
+(define (domain:daemon-stop)
   (define mgr (car (require-runtime 'daemon-stop)))
   (stop! mgr)
   (status->record (manager-status mgr)))
 
 (define-rpc (daemon-restart : DaemonStatus)
+  (domain:daemon-restart))
+
+(define (domain:daemon-restart)
   (define mgr (car (require-runtime 'daemon-restart)))
   (restart! mgr)
   (status->record (manager-status mgr)))
@@ -239,22 +287,31 @@
 ;; keep running after the app is gone. With the setting on, the daemon is
 ;; left running — the point of the setting — and this is a no-op.
 (define-rpc (daemon-autostop : DaemonStatus)
+  (domain:daemon-autostop))
+
+(define (domain:daemon-autostop)
   (define mgr (car (require-runtime 'daemon-autostop)))
   (unless (app-settings-keep-daemon-on-exit (manager-settings mgr))
     (stop! mgr))
   (status->record (manager-status mgr)))
 
 (define-rpc (probe-port : PortProbe)
+  (domain:probe-port))
+
+(define (domain:probe-port)
   (define mgr (car (require-runtime 'probe-port)))
   (define probe
     (with-handlers ([exn:fail? (lambda (_) 'unreachable)])
-      (probe-port (manager-client mgr))))
+      (action:probe-port (manager-client mgr))))
   (PortProbe probe))
 
 ;; First-run install of the official binary. Never raises: the host gets a
 ;; structured result to render. On success the daemon is brought up right
 ;; away with the fresh binary (parity with the old install_rslsync command).
 (define-rpc (install-rslsync : InstallResult)
+  (domain:install-rslsync))
+
+(define (domain:install-rslsync)
   (define rt (require-runtime 'install-rslsync))
   (define mgr (car rt))
   (with-handlers
@@ -268,9 +325,15 @@
 ;; ---------------------------------------------------------------- settings
 
 (define-rpc (get-settings : Settings)
+  (domain:get-settings))
+
+(define (domain:get-settings)
   (settings->record (manager-settings (car (require-runtime 'get-settings)))))
 
 (define-rpc (save-settings [draft SettingsDraft] : Settings)
+  (domain:save-settings draft))
+
+(define (domain:save-settings draft)
   (define rt (require-runtime 'save-settings))
   (define mgr (car rt))
   (define proxy (cdr rt))
@@ -304,6 +367,9 @@
 ;; instead. The new credential takes effect on the next daemon spawn (the
 ;; conf is rewritten before every start).
 (define-rpc (regenerate-password : Settings)
+  (domain:regenerate-password))
+
+(define (domain:regenerate-password)
   (define rt (require-runtime 'regenerate-password))
   (define mgr (car rt))
   (define updated
@@ -320,11 +386,17 @@
 ;; --------------------------------------------------------------- live data
 
 (define-rpc (get-speeds : Speeds)
+  (domain:get-speeds))
+
+(define (domain:get-speeds)
   (define client (manager-client (car (require-runtime 'get-speeds))))
   (define speeds (get-speeds! client))
   (Speeds (car speeds) (cdr speeds)))
 
 (define-rpc (open-trial : TrialResult)
+  (domain:open-trial))
+
+(define (domain:open-trial)
   (define client (manager-client (car (require-runtime 'open-trial))))
   (with-handlers ([exn:fail? (lambda (e) (TrialResult #f (exn-message e)))])
     (start-trial-period! client)
@@ -356,6 +428,9 @@
 (define auto-check-interval-seconds (* 24 60 60))
 
 (define-rpc (check-updates [force Bool] : UpdateCheck)
+  (domain:check-updates force))
+
+(define (domain:check-updates force)
   (define mgr (car (require-runtime 'check-updates)))
   (define settings (manager-settings mgr))
   (define last (app-settings-last-update-check-at settings))
@@ -371,6 +446,9 @@
 ;; Runs on a backend worker thread; the host follows progress via
 ;; update-state. Never raises: failures surface through the state's phase.
 (define-rpc (start-download : Void)
+  (domain:start-download))
+
+(define (domain:start-download)
   (define mgr (car (require-runtime 'start-download)))
   (start-download! (manager-settings mgr)
                    (settings-commit! mgr)
@@ -378,6 +456,9 @@
   (void))
 
 (define-rpc (update-state : UpdateState)
+  (domain:update-state))
+
+(define (domain:update-state)
   (define s (update-state-snapshot))
   (UpdateState
    (hash-ref s 'phase "idle")
