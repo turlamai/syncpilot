@@ -34,6 +34,7 @@
          domain:probe-port
          domain:install-rslsync
          domain:get-settings
+         domain:get-settings-json
          domain:save-settings
          domain:regenerate-password
          domain:get-speeds
@@ -326,6 +327,21 @@
 
 (define-rpc (get-settings : Settings)
   (domain:get-settings))
+
+;; Read-only Glaze settings projection; credentials never leave the manager.
+(define (domain:get-settings-json)
+  (define s (manager-settings (car (require-runtime 'get-settings-json))))
+  (hasheq 'rslsyncPath (app-settings-rslsync-path s)
+          'webuiPort (app-settings-webui-port s)
+          'webuiLogin (app-settings-webui-login s)
+          'hasPassword (not (string=? (app-settings-webui-password s) ""))
+          'deviceName (app-settings-device-name s)
+          'autostart (app-settings-autostart-daemon s)
+          'restartOnCrash (app-settings-restart-on-crash s)
+          'keepDaemonOnExit (app-settings-keep-daemon-on-exit s)
+          'closeToTray (app-settings-close-to-tray s)
+          'language (app-settings-language s)
+          'settingsVersion (app-settings-settings-version s)))
 
 (define (domain:get-settings)
   (settings->record (manager-settings (car (require-runtime 'get-settings)))))
