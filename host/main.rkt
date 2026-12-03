@@ -17,6 +17,8 @@
 (define-api-routes api
   [(POST "api/health" #:returns GValue)
    (health) (hasheq 'ok #t 'carrier "glaze")]
+  [(POST "api/settings/get" #:returns GValue)
+   (getSettings) (with-runtime domain:get-settings-json)]
   [(POST "api/daemon/status" #:returns GValue)
    (status) (with-runtime domain:daemon-status-json)]
   [(POST "api/daemon/start" #:returns GValue)
