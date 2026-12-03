@@ -19,6 +19,14 @@
    (health) (hasheq 'ok #t 'carrier "glaze")]
   [(POST "api/settings/get" #:returns GValue)
    (getSettings) (with-runtime domain:get-settings-json)]
+  [(POST "api/settings/save" #:returns GValue)
+   (saveSettings [rslsyncPath GString] [webuiPort GInt64] [webuiLogin GString]
+                 [deviceName GString] [autostart GBool] [restartOnCrash GBool]
+                 [keepDaemonOnExit GBool] [closeToTray GBool] [language GString])
+   (with-runtime
+    (lambda ()
+      (domain:save-settings-json rslsyncPath webuiPort webuiLogin deviceName
+                                 autostart restartOnCrash keepDaemonOnExit closeToTray language)))]
   [(POST "api/daemon/status" #:returns GValue)
    (status) (with-runtime domain:daemon-status-json)]
   [(POST "api/daemon/start" #:returns GValue)
