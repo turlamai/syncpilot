@@ -36,6 +36,7 @@
          domain:get-settings
          domain:get-settings-json
          domain:save-settings
+         domain:save-settings-json
          domain:regenerate-password
          domain:get-speeds
          domain:open-trial
@@ -349,25 +350,25 @@
 (define-rpc (save-settings [draft SettingsDraft] : Settings)
   (domain:save-settings draft))
 
-(define (domain:save-settings draft)
+(define (save-settings-fields! field)
   (define rt (require-runtime 'save-settings))
   (define mgr (car rt))
   (define proxy (cdr rt))
   (define current (manager-settings mgr))
-  (define port (validate-port! 'save-settings (record-ref draft 'webui-port)))
+  (define port (validate-port! 'save-settings (field 'webui-port)))
   (define updated
     (struct-copy app-settings current
-                 [rslsync-path (trim-or-empty (record-ref draft 'rslsync-path))]
+                 [rslsync-path (trim-or-empty (field 'rslsync-path))]
                  [webui-port port]
-                 [webui-login (trim-or-empty (record-ref draft 'webui-login))]
-                 [device-name (trim-or-empty (record-ref draft 'device-name))]
-                 [autostart-daemon (record-ref draft 'autostart)]
-                 [restart-on-crash (record-ref draft 'restart-on-crash)]
-                 [keep-daemon-on-exit (record-ref draft 'keep-daemon-on-exit)]
-                 [close-to-tray (record-ref draft 'close-to-tray)]
+                 [webui-login (trim-or-empty (field 'webui-login))]
+                 [device-name (trim-or-empty (field 'device-name))]
+                 [autostart-daemon (field 'autostart)]
+                 [restart-on-crash (field 'restart-on-crash)]
+                 [keep-daemon-on-exit (field 'keep-daemon-on-exit)]
+                 [close-to-tray (field 'close-to-tray)]
                  [language (validate-language!
                             'save-settings
-                            (record-ref draft 'language))]))
+                            (field 'language))]))
   ;; Persist via the manager (single source of truth), then keep the
   ;; auth-injecting proxy in sync with the new credentials/port.
   (manager-update-settings! mgr updated)
@@ -377,7 +378,19 @@
     ;; the proxy's listener landed on the new Web UI port (it bound an
     ;; ephemeral port before this save); rebind it away
     (set-box! runtime (cons mgr new-proxy)))
-  (settings->record updated))
+  updated)
+
+(define (domain:save-settings draft)
+  (settings->record (save-settings-fields! (lambda (key) (record-ref draft key)))))
+
+;; Typed Glaze arguments are converted to the same field contract as RPC.
+(define (domain:save-settings-json path port login device autostart restart keep tray language)
+  (define fields
+    (hasheq 'rslsync-path path 'webui-port port 'webui-login login
+            'device-name device 'autostart autostart 'restart-on-crash restart
+            'keep-daemon-on-exit keep 'close-to-tray tray 'language language))
+  (save-settings-fields! (lambda (key) (hash-ref fields key)))
+  (domain:get-settings-json))
 
 ;; The old app never shows the password; hosts offer a regenerate button
 ;; instead. The new credential takes effect on the next daemon spawn (the
