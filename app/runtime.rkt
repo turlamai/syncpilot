@@ -16,19 +16,12 @@
       (error who "backend is not initialized; call init first")))
 
 
-(define (ensure-proxy-port! proxy webui-port)
-  (if (= (proxy-handle-port proxy) webui-port)
-      (let ([config (unbox (proxy-handle-config-box proxy))])
-        (stop-proxy! proxy)
-        (define fresh
-          (start-proxy!
-           (proxy-config (proxy-config-daemon-port config)
-                         (proxy-config-login config)
-                         (proxy-config-password config))
-           #:exclude-port webui-port))
-        fresh)
+;; Stage a replacement listener before releasing the current one. A failed
+;; bind leaves the original proxy intact.
+(define (ensure-proxy-port! proxy config)
+  (if (= (proxy-handle-port proxy) (proxy-config-daemon-port config))
+      (start-proxy! config #:exclude-port (proxy-config-daemon-port config))
       proxy))
-
 
 (define (trim-or-empty v)
   (string-trim (if (string? v) v "")))
@@ -109,13 +102,19 @@
                             (field 'language))]))
   ;; Persist via the manager (single source of truth), then keep the
   ;; auth-injecting proxy in sync with the new credentials/port.
-  (manager-update-settings! mgr updated)
-  (define new-proxy
-    (ensure-proxy-port! proxy (app-settings-webui-port updated)))
-  (when new-proxy
-    ;; the proxy's listener landed on the new Web UI port (it bound an
-    ;; ephemeral port before this save); rebind it away
-    (set-box! runtime (cons mgr new-proxy)))
+  (define config
+    (proxy-config (app-settings-webui-port updated)
+                  (app-settings-webui-login updated)
+                  (app-settings-webui-password updated)))
+  (define new-proxy (ensure-proxy-port! proxy config))
+  (with-handlers ([exn:fail?
+                   (lambda (e)
+                     (unless (eq? proxy new-proxy) (stop-proxy! new-proxy))
+                     (raise e))])
+    (manager-update-settings! mgr updated))
+  (set-proxy-config! new-proxy config)
+  (set-box! runtime (cons mgr new-proxy))
+  (unless (eq? proxy new-proxy) (stop-proxy! proxy))
   updated)
 
 
