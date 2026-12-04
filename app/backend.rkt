@@ -10,6 +10,7 @@
 ;; the request thread). Hosts call init first, before any other RPC.
 
 (require rivet/backend
+         "runtime.rkt"
          racket/format
          racket/path
          racket/string
@@ -135,15 +136,6 @@
 ;; ------------------------------------------------------------ runtime cells
 
 ;; Tests parameterize this so the real home directory is never touched.
-(define current-data-dir (make-parameter #f))
-
-(define runtime
-  (box #f)) ; (cons manager proxy-handle) once init ran
-
-(define (require-runtime who)
-  (or (unbox runtime)
-      (error who "backend is not initialized; call init first")))
-
 (define current-domain-event-sink (make-parameter #f))
 
 (define (publish-status! st)
@@ -153,15 +145,6 @@
       (begin (state-set! status st) (daemon-changed st))))
 
 ;; Host-visible projection deliberately excludes the daemon password.
-(define (domain:daemon-status-json)
-  (define s (manager-status (car (require-runtime 'daemon-status-json))))
-  (hasheq 'phase (symbol->string (daemon-status-phase s))
-          'pid (or (daemon-status-pid s) 'null)
-          'uptimeSecs (or (daemon-status-uptime-secs s) 'null)
-          'binary (or (daemon-status-binary s) 'null)
-          'error (or (daemon-status-error s) 'null)
-          'autostart (daemon-status-autostart s)))
-
 (define (status->record s)
   (define phase (daemon-status-phase s))
   (DaemonStatus
@@ -188,9 +171,6 @@
    (app-settings-language s)
    (app-settings-settings-version s)))
 
-(define (trim-or-empty v)
-  (string-trim (if (string? v) v "")))
-
 ;; -------------------------------------------------------------------- init
 
 
@@ -198,49 +178,11 @@
 ;; settings save moves the daemon's Web UI port onto exactly that port, the
 ;; daemon could never bind it — rebind the proxy (a fresh ephemeral port,
 ;; excluding the Web UI port) and return the new handle.
-(define (ensure-proxy-port! proxy webui-port)
-  (if (= (proxy-handle-port proxy) webui-port)
-      (let ([config (unbox (proxy-handle-config-box proxy))])
-        (stop-proxy! proxy)
-        (define fresh
-          (start-proxy!
-           (proxy-config (proxy-config-daemon-port config)
-                         (proxy-config-login config)
-                         (proxy-config-password config))
-           #:exclude-port webui-port))
-        fresh)
-      proxy))
-
 (define-rpc (initialize : Void)
   (domain:initialize))
 
 (define (domain:initialize)
-  (unless (unbox runtime)
-    (define dir (or (current-data-dir) (default-data-dir)))
-    (define settings (load-settings dir))
-    (define mgr (make-manager dir settings))
-    ;; The notify callback runs on manager threads; it inherits the request
-    ;; thread's event emitter, so State + Event both stay observable.
-    (set-manager-notify! mgr (lambda (s) (publish-status! (status->record s))))
-    ;; Proxy for the official Web UI (auth injected, ephemeral port).
-    (define proxy
-      (start-proxy!
-       (proxy-config (app-settings-webui-port settings)
-                     (app-settings-webui-login settings)
-                     (app-settings-webui-password settings))
-       ;; the daemon binds this port later; the proxy must never take it
-       #:exclude-port (app-settings-webui-port settings)))
-    (set-box! runtime (cons mgr proxy))
-    (publish-status! (status->record (manager-status mgr)))
-    (start-supervisor! mgr)
-    (when (app-settings-autostart-daemon settings)
-      ;; Bring the daemon up in the background: init must return quickly
-      ;; (the boot page follows up via get-handoff / daemon-changed).
-      (thread
-       (lambda ()
-         (with-handlers ([exn:fail? void])
-           (ensure-running! mgr))))))
-  (void))
+  (runtime-initialize! (lambda (s) (publish-status! (status->record s)))))
 
 (define-rpc (get-handoff : Handoff)
   (domain:get-handoff))
@@ -330,68 +272,16 @@
   (domain:get-settings))
 
 ;; Read-only Glaze settings projection; credentials never leave the manager.
-(define (domain:get-settings-json)
-  (define s (manager-settings (car (require-runtime 'get-settings-json))))
-  (hasheq 'rslsyncPath (app-settings-rslsync-path s)
-          'webuiPort (app-settings-webui-port s)
-          'webuiLogin (app-settings-webui-login s)
-          'hasPassword (not (string=? (app-settings-webui-password s) ""))
-          'deviceName (app-settings-device-name s)
-          'autostart (app-settings-autostart-daemon s)
-          'restartOnCrash (app-settings-restart-on-crash s)
-          'keepDaemonOnExit (app-settings-keep-daemon-on-exit s)
-          'closeToTray (app-settings-close-to-tray s)
-          'language (app-settings-language s)
-          'settingsVersion (app-settings-settings-version s)))
-
 (define (domain:get-settings)
   (settings->record (manager-settings (car (require-runtime 'get-settings)))))
 
 (define-rpc (save-settings [draft SettingsDraft] : Settings)
   (domain:save-settings draft))
 
-(define (save-settings-fields! field)
-  (define rt (require-runtime 'save-settings))
-  (define mgr (car rt))
-  (define proxy (cdr rt))
-  (define current (manager-settings mgr))
-  (define port (validate-port! 'save-settings (field 'webui-port)))
-  (define updated
-    (struct-copy app-settings current
-                 [rslsync-path (trim-or-empty (field 'rslsync-path))]
-                 [webui-port port]
-                 [webui-login (trim-or-empty (field 'webui-login))]
-                 [device-name (trim-or-empty (field 'device-name))]
-                 [autostart-daemon (field 'autostart)]
-                 [restart-on-crash (field 'restart-on-crash)]
-                 [keep-daemon-on-exit (field 'keep-daemon-on-exit)]
-                 [close-to-tray (field 'close-to-tray)]
-                 [language (validate-language!
-                            'save-settings
-                            (field 'language))]))
-  ;; Persist via the manager (single source of truth), then keep the
-  ;; auth-injecting proxy in sync with the new credentials/port.
-  (manager-update-settings! mgr updated)
-  (define new-proxy
-    (ensure-proxy-port! proxy (app-settings-webui-port updated)))
-  (when new-proxy
-    ;; the proxy's listener landed on the new Web UI port (it bound an
-    ;; ephemeral port before this save); rebind it away
-    (set-box! runtime (cons mgr new-proxy)))
-  updated)
-
 (define (domain:save-settings draft)
   (settings->record (save-settings-fields! (lambda (key) (record-ref draft key)))))
 
 ;; Typed Glaze arguments are converted to the same field contract as RPC.
-(define (domain:save-settings-json path port login device autostart restart keep tray language)
-  (define fields
-    (hasheq 'rslsync-path path 'webui-port port 'webui-login login
-            'device-name device 'autostart autostart 'restart-on-crash restart
-            'keep-daemon-on-exit keep 'close-to-tray tray 'language language))
-  (save-settings-fields! (lambda (key) (hash-ref fields key)))
-  (domain:get-settings-json))
-
 ;; The old app never shows the password; hosts offer a regenerate button
 ;; instead. The new credential takes effect on the next daemon spawn (the
 ;; conf is rewritten before every start).
