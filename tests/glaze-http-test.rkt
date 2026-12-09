@@ -49,7 +49,7 @@
           (lambda ()
             (define-values (client-status client) (call "GET" "/glaze/api.js" #:authorized? #f))
             (check-true (ok? client-status))
-            (for ([name '("getSettings" "saveSettings" "startDaemon" "stopDaemon" "restartDaemon")])
+            (for ([name '("settingsGet" "settingsSave" "daemonStart" "daemonStop" "daemonRestart")])
               (check-true (string-contains? client name)))
             (define-values (denied _) (call "POST" "/api/settings/save" fields #:authorized? #f))
             (check-false (ok? denied))
